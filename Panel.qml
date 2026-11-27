@@ -212,10 +212,10 @@ Panel {
     }
   }
 
-  // The bar label: re-read the local files every minute (claude-credit's own timer
-  // refreshes them from Anthropic every 10 minutes).
+  // The bar label: re-read the local files every 30 s (claude-credit's own timer refreshes
+  // them from Anthropic every 2 minutes while Claude Code is in use).
   Timer {
-    interval: 60000
+    interval: 30000
     running: true
     repeat: true
     onTriggered: { root.nowMs = Date.now(); root.refreshUsage(false) }
