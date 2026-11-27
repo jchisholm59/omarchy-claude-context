@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Usage tab data for the Claude Context widget, as one JSON object on stdout.
+
+Reads only local files, makes no network requests:
+  ~/.local/state/omarchy/agents/usage/claude.json         Omarchy's Agents collector: plan limits, tokens
+  ~/.local/state/omarchy/agents/usage/claude-credit.json  claude-credit: prepaid balance (estimated) / cap
+  ~/.local/state/claude-credit/ledger.json                claude-credit: where the estimate started, auto-reload
+  ~/.local/state/claude-credit/history.jsonl              claude-credit: one sample per check, for spend rate
+
+Any of them may be missing; the tab shows what there is. The claude-credit files come from an
+optional companion script that estimates the prepaid credit balance (see README).
+"""
+import json, os, time
+from datetime import datetime, timezone
+from pathlib import Path
+
+STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+AGENTS = STATE / "omarchy/agents/usage"
+CC = STATE / "claude-credit"
+
+
+def load(p):
+    try:
+        return json.loads(p.read_text())
+    except Exception:
+        return None
+
+
+def samples():
+    out = []
+    try:
+        for line in (CC / "history.jsonl").read_text().splitlines():
+            try:
+                d = json.loads(line)
+                out.append((float(d["t"]), float(d["used"])))
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return sorted(out)
+
+
+def spent_between(s, t0, t1):
+    """Money spent between t0 and t1 from the monthly 'used' counter samples (a drop = monthly reset)."""
+    total, prev = 0.0, None
+    for t, used in s:
+        if t < t0:
+            prev = used
+            continue
+        if t > t1:
+            break
+        if prev is not None:
+            total += used - prev if used >= prev else used
+        prev = used
+    return total
+
+
+def main():
+    now = time.time()
+    claude = load(AGENTS / "claude.json") or {}
+    credit = load(AGENTS / "claude-credit.json") or {}
+    led = load(CC / "ledger.json") or {}
+    s = samples()
+    out = {"now": now}
+
+    # Plan limits (Omarchy's collector)
+    lims = []
+    for l in claude.get("limits") or []:
+        try:
+            pct = float(l.get("percent"))
+        except Exception:
+            continue
+        reset = l.get("resetsAt") or ""
+        try:
+            reset_t = datetime.fromisoformat(reset).timestamp() if reset else 0
+        except Exception:
+            reset_t = 0
+        lims.append({"label": l.get("label") or "Limit", "percent": pct, "resetsAt": reset_t})
+    out["plan"] = {"tier": claude.get("tierLabel") or "", "limits": lims,
+                   "updatedAt": _ts(claude.get("updatedAt")), "status": claude.get("usageStatusText") or ""}
+
+    # Tokens (Omarchy's collector)
+    out["tokens"] = {"today": claude.get("todayTotalTokens") or 0,
+                     "todayPrompts": claude.get("todayPrompts") or 0,
+                     "todaySessions": claude.get("todaySessions") or 0,
+                     "byModel": claude.get("todayTokensByModel") or {},
+                     "days": claude.get("recentDays") or []}
+
+    # Credit (claude-credit)
+    b = credit.get("balance") or None
+    if b:
+        est = credit.get("tierLabel", "").startswith("Prepaid")
+        c = {"estimated": est, "remaining": b.get("remaining"), "currency": b.get("currency") or "USD",
+             "stale": bool(credit.get("limitsStale")), "status": credit.get("usageStatusText") or "",
+             "checkedAt": (credit.get("limitsFetchedAt") or 0) / 1000, "updatedAt": _ts(credit.get("updatedAt"))}
+        if est:
+            c["reloadBelow"] = led.get("reloadBelow", 5.0)
+            c["reloadAmount"] = led.get("reloadAmount")
+            c["setBalance"] = led.get("setBalance")
+            c["setAt"] = led.get("setAt")
+            c["lastReloadAt"] = led.get("reloadedAt")
+        out["credit"] = c
+    # The monthly cap (same endpoint): last history sample, else the record when it is the cap view
+    if s:
+        last = load_last(CC / "history.jsonl")
+        if last and last.get("cap"):
+            out["cap"] = {"spent": last["used"], "limit": last["cap"], "resetsAt": _next_month_utc(now)}
+    elif b and not out.get("credit", {}).get("estimated"):
+        out["cap"] = {"spent": b.get("spent"), "limit": b.get("funded"), "resetsAt": _next_month_utc(now)}
+
+    # Spend: today (local midnight), last 24 h, rate, time to auto-reload
+    midnight = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    sp = {"today": spent_between(s, midnight, now), "day": spent_between(s, now - 86400, now),
+          "week": spent_between(s, now - 7 * 86400, now), "samples": len(s)}
+    span = (now - s[0][0]) if s else 0
+    window = min(86400, span)
+    if window >= 1800:      # at least half an hour of history before quoting a rate
+        sp["ratePerHour"] = spent_between(s, now - window, now) / (window / 3600)
+        sp["rateWindowH"] = window / 3600
+    c = out.get("credit")
+    if c and c.get("estimated") and sp.get("ratePerHour"):
+        left = (c.get("remaining") or 0) - (c.get("reloadBelow") or 5)
+        sp["reloadInH"] = max(0.0, left) / sp["ratePerHour"] if sp["ratePerHour"] > 0.001 else None
+    # Hourly spend for the last 24 h, oldest first, for the little chart
+    hours = []
+    for i in range(24, 0, -1):
+        hours.append(round(spent_between(s, now - i * 3600, now - (i - 1) * 3600), 2))
+    sp["hours"] = hours
+    out["spend"] = sp
+    print(json.dumps(out))
+
+
+def load_last(p):
+    try:
+        with open(p, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 4096))
+            lines = f.read().decode(errors="ignore").splitlines()
+        return json.loads(lines[-1]) if lines else None
+    except Exception:
+        return None
+
+
+def _ts(iso):
+    try:
+        return datetime.fromisoformat(iso).timestamp()
+    except Exception:
+        return 0
+
+
+def _next_month_utc(now):
+    d = datetime.fromtimestamp(now, timezone.utc)
+    y, m = (d.year + 1, 1) if d.month == 12 else (d.year, d.month + 1)
+    return datetime(y, m, 1, tzinfo=timezone.utc).timestamp()
+
+
+if __name__ == "__main__":
+    main()

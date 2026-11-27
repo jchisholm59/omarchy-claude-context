@@ -1,7 +1,30 @@
 # Claude Context
 
-An [Omarchy](https://omarchy.org/) bar widget that shows Claude Code's `/context` for your recent sessions:
-how full the context window is, and what's filling it.
+An [Omarchy](https://omarchy.org/) bar widget with two tabs:
+
+- **Usage**: your Claude usage at a glance, with the credit you have left right on the bar.
+- **Context**: Claude Code's `/context` for your recent sessions: how full the context window is, and what's filling it.
+
+## Usage tab
+
+- **Bar label**: the credit left, e.g. `$10.73`; amber within $3 of the auto-reload line, red with a ⚠ below it.
+  Hover for the pace and when the next auto-reload is due. Click opens Usage, right-click opens Context.
+- **Prepaid credit**: the balance, a meter with the **red zone below the auto-reload line** ($5) and a tick on it,
+  how much is left before the reload, the spend pace ($/h over the last 24 h) and when the reload will hit at that pace.
+- **Spend**: today, the last 24 h and 7 days, and an hourly chart of the last 24 h.
+- **Monthly credit spend limit**: spent of the cap and when it resets.
+- **Plan limits**: the 5-hour session and weekly meters with reset countdowns.
+- **Tokens**: today's total, prompts, sessions and models, and the last 7 days.
+
+It reads local files only (`bin/claude-usage`), every minute and when the panel opens:
+
+- Plan limits and tokens come from Omarchy's own Agents collector (`~/.local/state/omarchy/agents/usage/claude.json`).
+- The credit numbers come from a companion `claude-credit` script on a 10-minute timer, which asks Anthropic's
+  OAuth usage endpoint with Claude Code's own login. That endpoint has the monthly cap and what's been spent, but
+  not the prepaid balance, so `claude-credit --set <balance>` (the "Available for any task" figure on claude.ai's
+  Usage page) starts an estimate that subtracts spend from then on. It also pops up a desktop warning near the
+  reload line and again below it. **Refresh** on the tab runs it straight away.
+  Without `claude-credit` the tab shows plan limits and tokens only.
 
 <p><img src="preview.png" alt="The Claude Context panel: session picker, model and tokens used, the 20x10 context grid, and a legend with tokens and share per category" width="340"></p>
 
@@ -10,12 +33,12 @@ how full the context window is, and what's filling it.
 - **Legend**: every category with its tokens and share of the window. Deferred tools are listed dimmed, since
   they aren't loaded.
 - **Session picker**: the newest session by default; pick any of the 8 most recent (title, folder, age).
-- **Refresh**: runs only when you open the panel, press **R**, click Refresh or right-click the icon. Esc
-  closes it.
+- **Refresh**: runs when you open the Context tab, press **R**, click Refresh or right-click the icon. Esc
+  closes it. **U** / **C** switch tabs.
 
-It sits well next to Omarchy's own Agents widget, which shows plan limits and token history.
+It sits well next to Omarchy's own Agents widget.
 
-## How it works
+## How the Context tab works
 
 `bin/claude-context` runs Claude Code's own `/context` on a **throwaway fork** of the session:
 

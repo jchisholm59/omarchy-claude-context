@@ -42,6 +42,17 @@ Panel {
   readonly property color freeBorder: Util.alpha(Commons.Color.popups.text, 0.18)
   readonly property color bufferFill: Util.alpha(Commons.Color.urgent, 0.35)
 
+  // ---- Usage tab (bin/claude-usage: local files only; claude-credit refreshes the credit numbers)
+  property string tab: "usage"    // "usage" | "context"
+  property var usage: null
+  readonly property string usageHelper: Qt.resolvedUrl("bin/claude-usage").toString().replace(/^file:\/\//, "")
+  readonly property string creditTool: home + "/.local/bin/claude-credit"
+  readonly property var credit: usage && usage.credit ? usage.credit : null
+  readonly property real reloadBelow: credit && credit.reloadBelow ? Number(credit.reloadBelow) : 5
+  readonly property bool creditLow: !!credit && credit.estimated && Number(credit.remaining) < reloadBelow
+  readonly property bool creditNear: !!credit && credit.estimated && !creditLow && Number(credit.remaining) < reloadBelow + 3
+  readonly property color warn: "#E5A936"
+
   property var ctx: null          // last claude-context result
   property var sessions: []
   property string sessionId: ""   // "" = the newest session
@@ -86,6 +97,48 @@ Panel {
     }
     if (version.length) words.push(version.join("."))
     return words.join(" ")
+  }
+
+  function money(v) { return "$" + Number(v || 0).toFixed(2) }
+  function clock(t) { return t ? Qt.formatDateTime(new Date(t * 1000), "ddd HH:mm") : "" }
+  function ago(t) {
+    if (!t) return ""
+    var ms = nowMs - t * 1000
+    return ms < 60000 ? "just now" : formatDuration(ms) + " ago"
+  }
+  function hoursText(h) {
+    if (h === null || h === undefined) return ""
+    return formatDuration(h * 3600000)
+  }
+  function barLabel() {
+    if (!credit) return ""
+    return (creditLow ? "⚠ " : "") + "$" + Number(credit.remaining || 0).toFixed(2)
+  }
+  function creditTooltip() {
+    if (!credit) return "Claude usage and context"
+    var t = "Claude credit " + money(credit.remaining) + (credit.estimated ? " (estimated)" : "")
+    var sp = usage.spend || {}
+    if (credit.estimated) {
+      if (creditLow) t += "\nBelow " + money(reloadBelow) + ": auto-reload due or charged"
+      else if (sp.reloadInH !== undefined && sp.reloadInH !== null) t += "\nAuto-reload at " + money(reloadBelow) + " in ~" + hoursText(sp.reloadInH) + " at the current pace"
+    }
+    if (credit.stale) t += "\nNot refreshed: " + credit.status
+    return t + "\nClick: usage · right-click: context"
+  }
+  function refreshUsage(withCredit) {
+    if (usageProc.running) return
+    usageProc.command = withCredit
+      ? ["sh", "-c", "[ -x \"$1\" ] && \"$1\" >/dev/null 2>&1; exec \"$2\"", "sh", creditTool, usageHelper]
+      : [usageHelper]
+    usageProc.running = true
+  }
+  function showTab(t) {
+    tab = t
+    if (t === "context" && !ctx && !ctxProc.running) refresh()
+  }
+  function refreshCurrent() {
+    if (tab === "context") refresh()
+    else refreshUsage(true)
   }
 
   function isLoaded(name) { return !/deferred|^Free space$|^Autocompact buffer$/i.test(name) }
@@ -141,7 +194,31 @@ Panel {
   onOpenedChanged: {
     if (!opened) { pickerOpen = false; return }
     nowMs = Date.now()
-    refresh()
+    refreshUsage(false)
+    if (tab === "context") refresh()
+  }
+
+  Component.onCompleted: refreshUsage(false)
+
+  Process {
+    id: usageProc
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var data = null
+        try { data = JSON.parse(text) } catch (e) {}
+        if (data) root.usage = data
+        root.nowMs = Date.now()
+      }
+    }
+  }
+
+  // The bar label: re-read the local files every minute (claude-credit's own timer
+  // refreshes them from Anthropic every 10 minutes).
+  Timer {
+    interval: 60000
+    running: true
+    repeat: true
+    onTriggered: { root.nowMs = Date.now(); root.refreshUsage(false) }
   }
 
   Process {
@@ -177,20 +254,40 @@ Panel {
 
   // ---------------------------------------------------------------- bar icon
 
+  TextMetrics { id: barMetrics; font.family: Style.font.family; font.pixelSize: Style.bar.iconFont; text: root.barLabel() }
+
   BarIconButton {
     id: button
     anchors.fill: parent
     bar: root.bar
     text: "󰕰"
+    labelText: vertical ? "" : root.barLabel()
+    slotSize: Style.bar.iconSlot + (labelText !== "" ? barMetrics.advanceWidth + Style.space(8) : 0)
+    foreground: root.creditLow ? Commons.Color.urgent : root.creditNear ? root.warn
+      : (root.bar ? root.bar.barForeground : Commons.Color.foreground)
     active: root.opened
-    tooltipText: "Claude context"
+    tooltipText: root.creditTooltip()
     onPressed: function(buttonCode) {
-      if (buttonCode === Qt.RightButton) { root.refresh(); root.open() }
-      else root.toggle()
+      if (buttonCode === Qt.RightButton) { root.showTab("context"); root.refresh(); root.open() }
+      else { if (!root.opened) root.showTab("usage"); root.toggle() }
     }
   }
 
   // ---------------------------------------------------------------- panel
+
+  component Bar: Item {
+    id: barItem
+    property real value: 0
+    property bool alarm: false
+    property bool thin: false
+    implicitHeight: thin ? Style.space(6) : Style.space(8)
+    Rectangle { anchors.fill: parent; radius: height / 2; color: Util.alpha(Commons.Color.popups.text, 0.10) }
+    Rectangle {
+      height: parent.height; radius: height / 2
+      width: parent.width * Math.max(0, Math.min(1, barItem.value))
+      color: barItem.alarm ? Commons.Color.urgent : Commons.Color.popups.text
+    }
+  }
 
   component Label: Text {
     color: Commons.Color.popups.text
@@ -212,24 +309,383 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
-      onActivateRequested: root.refresh()
+      onActivateRequested: root.refreshCurrent()
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(t) {
-        if (t === "r" || t === "R") root.refresh()
-        else if (t === "s" || t === "S") { root.pickerOpen = !root.pickerOpen; if (root.pickerOpen) root.loadSessions() }
+        if (t === "r" || t === "R") root.refreshCurrent()
+        else if (t === "u" || t === "U") root.showTab("usage")
+        else if (t === "c" || t === "C") root.showTab("context")
+        else if (root.tab === "context" && (t === "s" || t === "S")) { root.pickerOpen = !root.pickerOpen; if (root.pickerOpen) root.loadSessions() }
       }
 
       Flickable {
+        id: flick
         anchors.fill: parent
+        contentWidth: width
         contentHeight: column.implicitHeight
         clip: true
         boundsBehavior: Flickable.StopAtBounds
 
         ColumnLayout {
           id: column
-          width: parent.width
+          width: flick.width
           spacing: Style.spacing.xl
+
+          // Tabs
+          RowLayout {
+            Layout.fillWidth: true
+            spacing: Style.spacing.sm
+            Repeater {
+              model: [{ id: "usage", label: "Usage" }, { id: "context", label: "Context" }]
+              delegate: Button {
+                required property var modelData
+                Layout.fillWidth: true
+                text: modelData.label
+                foreground: Commons.Color.popups.text
+                bordered: true
+                selected: root.tab === modelData.id
+                active: root.tab === modelData.id
+                tooltipText: modelData.id === "usage" ? "Credit, spend, plan limits, tokens (U)" : "/context for a session (C)"
+                onClicked: root.showTab(modelData.id)
+              }
+            }
+          }
+
+          // ================================================================ Usage tab
+          ColumnLayout {
+            id: usageTab
+            Layout.fillWidth: true
+            visible: root.tab === "usage"
+            spacing: Style.spacing.xl
+            readonly property var sp: root.usage && root.usage.spend ? root.usage.spend : ({})
+            readonly property var cap: root.usage && root.usage.cap ? root.usage.cap : null
+            readonly property var plan: root.usage && root.usage.plan ? root.usage.plan : null
+            readonly property var tok: root.usage && root.usage.tokens ? root.usage.tokens : null
+
+            Label {
+              Layout.fillWidth: true
+              visible: !root.usage
+              text: "Reading usage…"
+              color: root.dim
+            }
+
+            // ---- Prepaid credit
+            ColumnLayout {
+              Layout.fillWidth: true
+              visible: !!root.credit
+              spacing: Style.spacing.sm
+              PanelSectionHeader {
+                text: root.credit && root.credit.estimated ? "PREPAID CREDIT (ESTIMATED)" : "CREDIT (MONTHLY CAP LEFT)"
+                foreground: Commons.Color.popups.text
+              }
+              RowLayout {
+                Layout.fillWidth: true
+                Label {
+                  text: root.credit ? root.money(root.credit.remaining) : ""
+                  font.pixelSize: Style.font.body * 1.8
+                  font.bold: true
+                  color: root.creditLow ? Commons.Color.urgent : root.creditNear ? root.warn : Commons.Color.popups.text
+                }
+                Label {
+                  Layout.fillWidth: true
+                  horizontalAlignment: Text.AlignRight
+                  visible: !!root.credit && root.credit.estimated
+                  text: root.creditLow ? "Auto-reload due" : root.credit ? root.money(Number(root.credit.remaining) - root.reloadBelow) + " to the " + root.money(root.reloadBelow) + " reload" : ""
+                  color: root.creditLow ? Commons.Color.urgent : root.dim
+                }
+              }
+
+              // Meter: red zone below the auto-reload line, a tick at the line
+              Item {
+                id: creditMeter
+                Layout.fillWidth: true
+                visible: !!root.credit && root.credit.estimated
+                implicitHeight: Style.space(14)
+                readonly property real scale: root.credit
+                  ? Math.max(20, Math.ceil(Math.max(Number(root.credit.remaining), Number(root.credit.setBalance || 0)) / 5) * 5) : 20
+                readonly property real zoneW: width * Math.min(1, root.reloadBelow / scale)
+                Rectangle {
+                  anchors.fill: parent
+                  radius: height / 2
+                  color: Util.alpha(Commons.Color.popups.text, 0.10)
+                }
+                Rectangle {
+                  x: 0
+                  anchors.verticalCenter: parent.verticalCenter
+                  height: parent.height * 0.55
+                  radius: height / 2
+                  width: root.credit ? Math.max(height, creditMeter.width * Math.min(1, Number(root.credit.remaining) / creditMeter.scale)) : 0
+                  color: root.creditLow ? Commons.Color.urgent : root.creditNear ? root.warn : Commons.Color.popups.text
+                  Behavior on width { NumberAnimation { duration: 160 } }
+                }
+                Rectangle {
+                  x: 0; y: 0
+                  width: creditMeter.zoneW
+                  height: parent.height
+                  radius: height / 2
+                  color: Util.alpha(Commons.Color.urgent, 0.55)
+                  border.width: 1
+                  border.color: Util.alpha(Commons.Color.urgent, 0.7)
+                }
+                Rectangle {
+                  x: creditMeter.zoneW - width / 2
+                  y: -Style.space(3)
+                  width: Math.max(2, Style.space(2))
+                  height: parent.height + Style.space(6)
+                  color: Commons.Color.urgent
+                }
+              }
+              RowLayout {
+                Layout.fillWidth: true
+                visible: creditMeter.visible
+                Label { text: "$0"; color: root.dim; font.pixelSize: Style.font.caption }
+                Label { text: "  " + root.money(root.reloadBelow) + " reload"; color: Commons.Color.urgent; font.pixelSize: Style.font.caption }
+                Item { Layout.fillWidth: true }
+                Label { text: "$" + creditMeter.scale; color: root.dim; font.pixelSize: Style.font.caption }
+              }
+
+              Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap; elide: Text.ElideNone
+                visible: !!root.credit && root.credit.estimated
+                text: {
+                  var sp = usageTab.sp
+                  if (!root.credit) return ""
+                  if (root.creditLow) return "Below " + root.money(root.reloadBelow) + ": auto-reload has charged or is about to. Check claude.ai's Usage page, then claude-credit --set <balance>."
+                  if (sp.ratePerHour === undefined) return "Pace: not enough history yet (needs half an hour of checks)."
+                  if (!(sp.ratePerHour > 0.001)) return "Pace: nothing spent in the last " + Math.round(sp.rateWindowH) + " h, so no reload in sight."
+                  return "Pace " + root.money(sp.ratePerHour) + "/h over the last " + Math.round(sp.rateWindowH) + " h: auto-reload in ~"
+                    + root.hoursText(sp.reloadInH) + " (about " + root.clock(root.usage.now + sp.reloadInH * 3600) + ")."
+                }
+              }
+              Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap; elide: Text.ElideNone
+                visible: !!root.credit && root.credit.estimated
+                color: root.dim
+                font.pixelSize: Style.font.bodySmall
+                text: root.credit ? ((root.credit.reloadAmount ? "Auto-reload adds " + root.money(root.credit.reloadAmount) + ". " : "Reload amount not set (claude-credit --reload N). ")
+                  + (root.credit.lastReloadAt ? "Last estimated reload " + root.clock(root.credit.lastReloadAt) + ". " : "")
+                  + "Estimated from " + root.money(root.credit.setBalance) + " set " + root.clock(root.credit.setAt) + ", minus spend since.") : ""
+              }
+              Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap; elide: Text.ElideNone
+                visible: !!root.credit && !root.credit.estimated
+                color: root.dim
+                text: "This is the monthly cap minus spent, not the prepaid balance. Run claude-credit --set <balance> (the \"Available for any task\" figure on claude.ai) to track that."
+              }
+              Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap; elide: Text.ElideNone
+                visible: !!root.credit && root.credit.stale
+                color: Commons.Color.urgent
+                font.pixelSize: Style.font.bodySmall
+                text: root.credit ? "Not refreshed: " + root.credit.status : ""
+              }
+            }
+
+            // ---- Spend
+            ColumnLayout {
+              Layout.fillWidth: true
+              visible: !!root.credit
+              spacing: Style.spacing.sm
+              PanelSectionHeader { text: "SPEND"; foreground: Commons.Color.popups.text }
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.spacing.xl
+                Repeater {
+                  model: [["Today", usageTab.sp.today], ["Last 24 h", usageTab.sp.day], ["7 days", usageTab.sp.week]]
+                  delegate: ColumnLayout {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    spacing: 0
+                    Label { text: root.money(modelData[1]); font.bold: true }
+                    Label { text: modelData[0]; color: root.dim; font.pixelSize: Style.font.caption }
+                  }
+                }
+              }
+              // Hourly spend, last 24 h (oldest left)
+              Row {
+                id: hourChart
+                Layout.fillWidth: true
+                height: Style.space(36)
+                spacing: Style.space(2)
+                readonly property var hours: usageTab.sp.hours || []
+                readonly property real peak: Math.max.apply(null, [0.01].concat(hours))
+                Repeater {
+                  model: hourChart.hours
+                  delegate: Item {
+                    required property var modelData
+                    required property int index
+                    width: (hourChart.width - hourChart.spacing * 23) / 24
+                    height: hourChart.height
+                    Rectangle {
+                      anchors.bottom: parent.bottom
+                      width: parent.width
+                      height: Math.max(1, parent.height * modelData / hourChart.peak)
+                      radius: Math.max(1, Style.space(2))
+                      color: modelData > 0 ? Commons.Color.popups.text : Util.alpha(Commons.Color.popups.text, 0.12)
+                    }
+                    MouseArea {
+                      id: hm
+                      anchors.fill: parent
+                      hoverEnabled: true
+                    }
+                    PanelToolTip {
+                      visible: hm.containsMouse
+                      text: (24 - index) + " h ago: " + root.money(modelData)
+                    }
+                  }
+                }
+              }
+              RowLayout {
+                Layout.fillWidth: true
+                Label { text: "24 h ago"; color: root.dim; font.pixelSize: Style.font.caption }
+                Item { Layout.fillWidth: true }
+                Label { text: "peak " + root.money(hourChart.peak) + "/h"; color: root.dim; font.pixelSize: Style.font.caption }
+                Item { Layout.fillWidth: true }
+                Label { text: "now"; color: root.dim; font.pixelSize: Style.font.caption }
+              }
+            }
+
+            // ---- Monthly cap
+            ColumnLayout {
+              Layout.fillWidth: true
+              visible: !!usageTab.cap
+              spacing: Style.spacing.sm
+              PanelSectionHeader { text: "MONTHLY CREDIT SPEND LIMIT"; foreground: Commons.Color.popups.text }
+              RowLayout {
+                Layout.fillWidth: true
+                Label { Layout.fillWidth: true; text: usageTab.cap ? root.money(usageTab.cap.spent) + " of " + root.money(usageTab.cap.limit) : "" }
+                Label { text: usageTab.cap && usageTab.cap.limit ? Math.round(usageTab.cap.spent / usageTab.cap.limit * 100) + "%" : ""; font.bold: true }
+              }
+              Bar { Layout.fillWidth: true; value: usageTab.cap && usageTab.cap.limit ? usageTab.cap.spent / usageTab.cap.limit : 0 }
+              Label {
+                Layout.fillWidth: true
+                text: usageTab.cap ? "Resets " + Qt.formatDateTime(new Date(usageTab.cap.resetsAt * 1000), "ddd d MMM HH:mm") + " (in " + root.formatDuration(usageTab.cap.resetsAt * 1000 - root.nowMs) + ")" : ""
+                color: root.dim; font.pixelSize: Style.font.bodySmall
+              }
+            }
+
+            // ---- Plan limits
+            ColumnLayout {
+              Layout.fillWidth: true
+              visible: !!usageTab.plan && usageTab.plan.limits.length > 0
+              spacing: Style.spacing.sm
+              PanelSectionHeader { text: "PLAN LIMITS" + (usageTab.plan && usageTab.plan.tier ? " · " + usageTab.plan.tier.toUpperCase() : ""); foreground: Commons.Color.popups.text }
+              Repeater {
+                model: usageTab.plan ? usageTab.plan.limits : []
+                delegate: ColumnLayout {
+                  required property var modelData
+                  Layout.fillWidth: true
+                  spacing: Style.spacing.xxs
+                  RowLayout {
+                    Layout.fillWidth: true
+                    Label { Layout.fillWidth: true; text: modelData.label }
+                    Label {
+                      text: Math.round(modelData.percent * 100) + "%"
+                      font.bold: true
+                      color: modelData.percent >= 0.9 ? Commons.Color.urgent : Commons.Color.popups.text
+                    }
+                  }
+                  Bar { Layout.fillWidth: true; value: modelData.percent; alarm: modelData.percent >= 0.9 }
+                  Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap; elide: Text.ElideNone
+                    visible: modelData.resetsAt > 0
+                    text: "Resets in " + root.formatDuration(modelData.resetsAt * 1000 - root.nowMs) + " (" + root.clock(modelData.resetsAt) + ")"
+                      + (modelData.percent >= 1 ? ": until then Claude Code draws on credit" : "")
+                    color: root.dim; font.pixelSize: Style.font.bodySmall
+                  }
+                }
+              }
+            }
+
+            // ---- Tokens
+            ColumnLayout {
+              Layout.fillWidth: true
+              visible: !!usageTab.tok
+              spacing: Style.spacing.sm
+              PanelSectionHeader { text: "TOKENS"; foreground: Commons.Color.popups.text }
+              RowLayout {
+                Layout.fillWidth: true
+                Label { Layout.fillWidth: true; text: usageTab.tok ? "Today " + root.formatTokens(usageTab.tok.today) : "" ; font.bold: true }
+                Label {
+                  text: usageTab.tok ? usageTab.tok.todayPrompts + " prompts · " + usageTab.tok.todaySessions + " sessions" : ""
+                  color: root.dim
+                }
+              }
+              Repeater {
+                model: usageTab.tok ? Object.keys(usageTab.tok.byModel) : []
+                delegate: RowLayout {
+                  required property var modelData
+                  Layout.fillWidth: true
+                  Label { Layout.fillWidth: true; text: "  " + root.friendlyModelName(modelData); color: root.dim }
+                  Label { text: root.formatTokens(usageTab.tok.byModel[modelData]); color: root.dim }
+                }
+              }
+              Repeater {
+                id: dayRows
+                model: usageTab.tok ? usageTab.tok.days : []
+                readonly property real peak: {
+                  var m = 1, d = usageTab.tok ? usageTab.tok.days : []
+                  for (var i = 0; i < d.length; i++) m = Math.max(m, Number(d[i].messageCount || 0))
+                  return m
+                }
+                delegate: RowLayout {
+                  required property var modelData
+                  required property int index
+                  Layout.fillWidth: true
+                  spacing: Style.spacing.md
+                  readonly property bool today: index === (usageTab.tok.days.length - 1)
+                  Label {
+                    text: Qt.formatDate(new Date(modelData.date + "T12:00:00"), "ddd")
+                    Layout.preferredWidth: Style.space(34)
+                    color: parent.today ? Commons.Color.popups.text : root.dim
+                    font.bold: parent.today
+                  }
+                  Bar { Layout.fillWidth: true; value: Number(modelData.messageCount || 0) / dayRows.peak; thin: true }
+                  Label {
+                    text: root.formatTokens(modelData.messageCount)
+                    Layout.preferredWidth: Style.space(52)
+                    horizontalAlignment: Text.AlignRight
+                    color: parent.today ? Commons.Color.popups.text : root.dim
+                  }
+                }
+              }
+            }
+
+            // ---- Footer
+            RowLayout {
+              Layout.fillWidth: true
+              Label {
+                Layout.fillWidth: true
+                color: root.dim
+                font.pixelSize: Style.font.bodySmall
+                text: usageProc.running ? "Checking…"
+                  : root.credit ? "Credit checked " + root.ago(root.credit.checkedAt) + (usageTab.plan ? " · limits " + root.ago(usageTab.plan.updatedAt) : "")
+                  : usageTab.plan ? "Limits checked " + root.ago(usageTab.plan.updatedAt) : ""
+              }
+              Button {
+                text: "Refresh"
+                foreground: Commons.Color.popups.text
+                bordered: true
+                enabled: !usageProc.running
+                tooltipText: "Ask Anthropic for the credit numbers now (R)"
+                onClicked: root.refreshUsage(true)
+              }
+            }
+          }
+
+          // ================================================================ Context tab
+          ColumnLayout {
+            id: contextTab
+            Layout.fillWidth: true
+            visible: root.tab === "context"
+            spacing: Style.spacing.xl
 
           // Session picker
           Rectangle {
@@ -443,6 +899,7 @@ Panel {
               tooltipText: "Run /context again (R)"
               onClicked: root.refresh()
             }
+          }
           }
         }
       }
