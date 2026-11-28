@@ -68,6 +68,8 @@ Panel {
   // claude-dal (~/.claude-dal). With more than one, the bar and the Usage tab show them side by side.
   readonly property var accounts: usage && usage.accounts ? usage.accounts : []
   readonly property bool multi: accounts.length > 1
+  // " · GMAIL" on the sections that are the home login's only (credit, spend, cap, tokens)
+  readonly property string homeTag: multi ? " · " + String(accounts[0].label).toUpperCase() : ""
   function accPeak(a) { return Math.max(Number(a.fiveHour || 0), Number(a.weekly || 0)) }
   function accHasData(a) { return !!a && a.signedIn && Number(a.fetchedAt || 0) > 0 }
   readonly property bool anyHit: limitHit || accounts.some(function(a) { return root.accHasData(a) && a.hit })
@@ -432,13 +434,80 @@ Panel {
               color: root.dim
             }
 
+            // ---- Plan limits, one block per account (Gmail, Dal, ...) first, when there is more than one login
+            Repeater {
+              model: root.multi ? root.accounts : []
+              delegate: ColumnLayout {
+                id: acc
+                required property var modelData
+                readonly property bool has: root.accHasData(modelData)
+                Layout.fillWidth: true
+                spacing: Style.spacing.sm
+                PanelSectionHeader {
+                  text: "PLAN LIMITS · " + acc.modelData.label.toUpperCase()
+                    + (acc.modelData.id === "home" && usageTab.plan && usageTab.plan.tier ? " · " + usageTab.plan.tier.toUpperCase() : "")
+                  foreground: Commons.Color.popups.text
+                }
+                Label {
+                  Layout.fillWidth: true
+                  visible: !!acc.modelData.email
+                  text: acc.modelData.email || ""
+                  color: root.dim
+                  font.pixelSize: Style.font.bodySmall
+                }
+                Label {
+                  Layout.fillWidth: true
+                  visible: !!acc.modelData.status
+                  wrapMode: Text.Wrap; elide: Text.ElideNone
+                  text: acc.modelData.status || ""
+                  color: acc.modelData.signedIn ? Commons.Color.urgent : root.dim
+                  font.pixelSize: Style.font.bodySmall
+                }
+                Repeater {
+                  model: acc.has ? [["Session (5-hour)", acc.modelData.fiveHour, acc.modelData.fiveHourResetsAt],
+                                    ["Weekly (7-day)", acc.modelData.weekly, acc.modelData.weeklyResetsAt]] : []
+                  delegate: ColumnLayout {
+                    required property var modelData
+                    readonly property real pct: Number(modelData[1] || 0)
+                    Layout.fillWidth: true
+                    spacing: Style.spacing.xxs
+                    RowLayout {
+                      Layout.fillWidth: true
+                      Label { Layout.fillWidth: true; text: modelData[0] }
+                      Label {
+                        text: Math.round(pct * 100) + "%"
+                        font.bold: true
+                        color: pct >= 1 ? Commons.Color.urgent : pct >= 0.8 ? root.warn : Commons.Color.popups.text
+                      }
+                    }
+                    Bar { Layout.fillWidth: true; value: pct; alarm: pct >= 1 }
+                    Label {
+                      Layout.fillWidth: true
+                      wrapMode: Text.Wrap; elide: Text.ElideNone
+                      visible: modelData[2] > 0
+                      text: "Resets in " + root.formatDuration(modelData[2] * 1000 - root.nowMs) + " (" + root.clock(modelData[2]) + ")"
+                        + (pct >= 1 ? (acc.modelData.usingCredits ? ": using credits until then (" + root.money(acc.modelData.extraSpent) + " this month)" : ": limit reached") : "")
+                      color: root.dim; font.pixelSize: Style.font.bodySmall
+                    }
+                  }
+                }
+                Label {
+                  Layout.fillWidth: true
+                  visible: acc.has
+                  text: "Checked " + root.ago(acc.modelData.fetchedAt)
+                    + (acc.modelData.extraEnabled ? " · extra usage " + root.money(acc.modelData.extraSpent) + " this month" : " · extra usage off")
+                  color: root.dim; font.pixelSize: Style.font.caption
+                }
+              }
+            }
+
             // ---- Prepaid credit
             ColumnLayout {
               Layout.fillWidth: true
               visible: !!root.credit
               spacing: Style.spacing.sm
               PanelSectionHeader {
-                text: root.credit && root.credit.estimated ? "PREPAID CREDIT (ESTIMATED)" : "CREDIT (MONTHLY CAP LEFT)"
+                text: (root.credit && root.credit.estimated ? "PREPAID CREDIT (ESTIMATED)" : "CREDIT (MONTHLY CAP LEFT)") + root.homeTag
                 foreground: Commons.Color.popups.text
               }
               RowLayout {
@@ -553,7 +622,7 @@ Panel {
               Layout.fillWidth: true
               visible: !!root.credit
               spacing: Style.spacing.sm
-              PanelSectionHeader { text: "SPEND"; foreground: Commons.Color.popups.text }
+              PanelSectionHeader { text: "SPEND" + root.homeTag; foreground: Commons.Color.popups.text }
               RowLayout {
                 Layout.fillWidth: true
                 spacing: Style.spacing.xl
@@ -618,7 +687,7 @@ Panel {
               Layout.fillWidth: true
               visible: !!usageTab.cap
               spacing: Style.spacing.sm
-              PanelSectionHeader { text: "MONTHLY CREDIT SPEND LIMIT"; foreground: Commons.Color.popups.text }
+              PanelSectionHeader { text: "MONTHLY CREDIT SPEND LIMIT" + root.homeTag; foreground: Commons.Color.popups.text }
               RowLayout {
                 Layout.fillWidth: true
                 Label { Layout.fillWidth: true; text: usageTab.cap ? root.money(usageTab.cap.spent) + " of " + root.money(usageTab.cap.limit) : "" }
@@ -629,73 +698,6 @@ Panel {
                 Layout.fillWidth: true
                 text: usageTab.cap ? "Resets " + Qt.formatDateTime(new Date(usageTab.cap.resetsAt * 1000), "ddd d MMM HH:mm") + " (in " + root.formatDuration(usageTab.cap.resetsAt * 1000 - root.nowMs) + ")" : ""
                 color: root.dim; font.pixelSize: Style.font.bodySmall
-              }
-            }
-
-            // ---- Plan limits, one block per account (Home, Dal, ...) when there is more than one login
-            Repeater {
-              model: root.multi ? root.accounts : []
-              delegate: ColumnLayout {
-                id: acc
-                required property var modelData
-                readonly property bool has: root.accHasData(modelData)
-                Layout.fillWidth: true
-                spacing: Style.spacing.sm
-                PanelSectionHeader {
-                  text: "PLAN LIMITS · " + acc.modelData.label.toUpperCase()
-                    + (acc.modelData.id === "home" && usageTab.plan && usageTab.plan.tier ? " · " + usageTab.plan.tier.toUpperCase() : "")
-                  foreground: Commons.Color.popups.text
-                }
-                Label {
-                  Layout.fillWidth: true
-                  visible: !!acc.modelData.email
-                  text: acc.modelData.email || ""
-                  color: root.dim
-                  font.pixelSize: Style.font.bodySmall
-                }
-                Label {
-                  Layout.fillWidth: true
-                  visible: !!acc.modelData.status
-                  wrapMode: Text.Wrap; elide: Text.ElideNone
-                  text: acc.modelData.status || ""
-                  color: acc.modelData.signedIn ? Commons.Color.urgent : root.dim
-                  font.pixelSize: Style.font.bodySmall
-                }
-                Repeater {
-                  model: acc.has ? [["Session (5-hour)", acc.modelData.fiveHour, acc.modelData.fiveHourResetsAt],
-                                    ["Weekly (7-day)", acc.modelData.weekly, acc.modelData.weeklyResetsAt]] : []
-                  delegate: ColumnLayout {
-                    required property var modelData
-                    readonly property real pct: Number(modelData[1] || 0)
-                    Layout.fillWidth: true
-                    spacing: Style.spacing.xxs
-                    RowLayout {
-                      Layout.fillWidth: true
-                      Label { Layout.fillWidth: true; text: modelData[0] }
-                      Label {
-                        text: Math.round(pct * 100) + "%"
-                        font.bold: true
-                        color: pct >= 1 ? Commons.Color.urgent : pct >= 0.8 ? root.warn : Commons.Color.popups.text
-                      }
-                    }
-                    Bar { Layout.fillWidth: true; value: pct; alarm: pct >= 1 }
-                    Label {
-                      Layout.fillWidth: true
-                      wrapMode: Text.Wrap; elide: Text.ElideNone
-                      visible: modelData[2] > 0
-                      text: "Resets in " + root.formatDuration(modelData[2] * 1000 - root.nowMs) + " (" + root.clock(modelData[2]) + ")"
-                        + (pct >= 1 ? (acc.modelData.usingCredits ? ": using credits until then (" + root.money(acc.modelData.extraSpent) + " this month)" : ": limit reached") : "")
-                      color: root.dim; font.pixelSize: Style.font.bodySmall
-                    }
-                  }
-                }
-                Label {
-                  Layout.fillWidth: true
-                  visible: acc.has
-                  text: "Checked " + root.ago(acc.modelData.fetchedAt)
-                    + (acc.modelData.extraEnabled ? " · extra usage " + root.money(acc.modelData.extraSpent) + " this month" : " · extra usage off")
-                  color: root.dim; font.pixelSize: Style.font.caption
-                }
               }
             }
 
@@ -738,7 +740,7 @@ Panel {
               Layout.fillWidth: true
               visible: !!usageTab.tok
               spacing: Style.spacing.sm
-              PanelSectionHeader { text: root.multi ? "TOKENS · HOME" : "TOKENS"; foreground: Commons.Color.popups.text }
+              PanelSectionHeader { text: "TOKENS" + root.homeTag; foreground: Commons.Color.popups.text }
               RowLayout {
                 Layout.fillWidth: true
                 Label { Layout.fillWidth: true; text: usageTab.tok ? "Today " + root.formatTokens(usageTab.tok.today) : "" ; font.bold: true }
