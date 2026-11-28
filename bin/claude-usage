@@ -7,6 +7,8 @@ Reads only local files, makes no network requests:
   ~/.local/state/claude-credit/ledger.json                claude-credit: where the estimate started, auto-reload
   ~/.local/state/claude-credit/history.jsonl              claude-credit: one sample per check, for spend rate
   ~/.local/state/claude-credit/plan.json                  claude-credit: 5-hour / weekly %, extra usage spent
+  ~/.local/state/claude-credit/<name>/plan.json           the same for a second login (~/.claude-<name>)
+  ~/.claude.json, ~/.claude-<name>/.claude.json           only the signed-in account's e-mail
 
 Any of them may be missing; the tab shows what there is. The claude-credit files come from an
 optional companion script that estimates the prepaid credit balance (see README).
@@ -81,6 +83,7 @@ def main():
                    "updatedAt": _ts(claude.get("updatedAt")), "status": claude.get("usageStatusText") or ""}
 
     out["limit"] = limit_state(claude, load(CC / "plan.json") or {}, now)
+    out["accounts"] = accounts(out["limit"], now)
 
     # Tokens (Omarchy's collector)
     out["tokens"] = {"today": claude.get("todayTotalTokens") or 0,
@@ -162,6 +165,35 @@ def limit_state(claude, plan, now):
     out["hit"] = hit
     out["usingCredits"] = hit and out["extraEnabled"] and not out["spendLimitReached"]
     return out
+
+
+def accounts(home_limit, now):
+    """Every Claude Code login on this machine, for the side-by-side plan limits: the home one
+    (~/.claude) plus each second profile claude-credit tracks (~/.claude-<name>, e.g. claude-dal,
+    with its numbers in ~/.local/state/claude-credit/<name>/). Only the account's e-mail is read
+    from Claude Code's own .claude.json, to show which login each one is; never a token."""
+    out = [dict(home_limit, id="home", label="Home", short="H", email=_email(Path.home() / ".claude.json"),
+                signedIn=(Path.home() / ".claude/.credentials.json").exists(), status="")]
+    for d in sorted(Path.home().glob(".claude-*")):
+        name = d.name[len(".claude-"):]
+        if not d.is_dir() or not name.isidentifier():
+            continue
+        lim = limit_state({}, load(CC / name / "plan.json") or {}, now)
+        rec = load(CC / name / "credit.json") or {}
+        signed = (d / ".credentials.json").exists()
+        status = "" if signed else "Not signed in: run claude-" + name + ", then /login."
+        # claude-credit's last failure (expired sign-in, endpoint busy) when it is newer than the numbers
+        if signed and rec.get("limitsStale") and _ts(rec.get("updatedAt")) > (lim.get("fetchedAt") or 0) + 60 \
+                and "Extra usage is off" not in (rec.get("usageStatusText") or ""):
+            status = rec.get("usageStatusText") or ""
+        out.append(dict(lim, id=name, label=name.capitalize(), short=name[:1].upper(),
+                        email=_email(d / ".claude.json"), signedIn=signed, status=status))
+    return out
+
+
+def _email(p):
+    a = (load(p) or {}).get("oauthAccount") or {}
+    return a.get("emailAddress") or ""
 
 
 def load_last(p):

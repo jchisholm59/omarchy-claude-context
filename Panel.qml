@@ -57,11 +57,37 @@ Panel {
   readonly property real limPeak: lim ? Math.max(Number(lim.fiveHour || 0), Number(lim.weekly || 0)) : 0
   readonly property bool limitHit: !!lim && lim.hit
   readonly property bool limitNear: !!lim && !limitHit && limPeak >= 0.8
-  function limitResetAt() {
-    if (!lim) return 0
-    var f = Number(lim.fiveHour || 0) >= 1 ? lim.fiveHourResetsAt : 0
-    var w = Number(lim.weekly || 0) >= 1 ? lim.weeklyResetsAt : 0
+  function limitResetAt(l) {
+    l = l || lim
+    if (!l) return 0
+    var f = Number(l.fiveHour || 0) >= 1 ? l.fiveHourResetsAt : 0
+    var w = Number(l.weekly || 0) >= 1 ? l.weeklyResetsAt : 0
     return Math.max(f || 0, w || 0)     // credits are in use until the later of the two resets
+  }
+  // Every Claude Code login (bin/claude-usage "accounts"): Home (~/.claude) plus second profiles such as
+  // claude-dal (~/.claude-dal). With more than one, the bar and the Usage tab show them side by side.
+  readonly property var accounts: usage && usage.accounts ? usage.accounts : []
+  readonly property bool multi: accounts.length > 1
+  function accPeak(a) { return Math.max(Number(a.fiveHour || 0), Number(a.weekly || 0)) }
+  function accHasData(a) { return !!a && a.signedIn && Number(a.fetchedAt || 0) > 0 }
+  readonly property bool anyHit: limitHit || accounts.some(function(a) { return root.accHasData(a) && a.hit })
+  readonly property bool anyNear: !anyHit && (limitNear || accounts.some(function(a) { return root.accHasData(a) && root.accPeak(a) >= 0.8 }))
+  // "H 6%", "D wk 85%", "D ⚠ 2h 10m" (limit hit: time to reset), "H ⚠ $3.20" (using credits), "D –" (no numbers)
+  function accountTag(a) {
+    if (!accHasData(a)) return a.short + " –"
+    if (a.hit) return a.short + " ⚠ " + (a.usingCredits ? money(a.extraSpent) : formatDuration(limitResetAt(a) * 1000 - nowMs))
+    var f = Number(a.fiveHour || 0), w = Number(a.weekly || 0)
+    return a.short + " " + (w >= 0.8 && w > f ? "wk " + Math.floor(w * 100) : Math.floor(f * 100)) + "%"
+  }
+  function accountTooltip(a) {
+    var who = a.label + (a.email ? " (" + a.email + ")" : "")
+    if (!accHasData(a)) return who + ": " + (a.status || "no numbers yet")
+    var t = who + ": 5-hour " + Math.floor(Number(a.fiveHour || 0) * 100) + "%"
+      + (a.fiveHourResetsAt ? ", resets in " + formatDuration(a.fiveHourResetsAt * 1000 - nowMs) : "")
+      + " · weekly " + Math.floor(Number(a.weekly || 0) * 100) + "%"
+    if (a.hit) t += a.usingCredits ? " · LIMIT REACHED: using credits" : " · LIMIT REACHED"
+    if (a.extraEnabled) t += " · extra usage " + money(a.extraSpent) + " this month"
+    return t
   }
 
   property var ctx: null          // last claude-context result
@@ -122,6 +148,11 @@ Panel {
     return formatDuration(h * 3600000)
   }
   function barLabel() {
+    if (multi) {
+      var tags = accounts.map(function(a) { return root.accountTag(a) })
+      if (credit) tags.push((creditLow ? "⚠ " : "") + "$" + Number(credit.remaining || 0).toFixed(2))
+      return tags.join(" · ")
+    }
     if (limitHit) {
       var r = limitResetAt()
       if (lim.usingCredits) return "⚠ using credits " + money(lim.extraSpent)
@@ -133,6 +164,7 @@ Panel {
     return parts.join(" · ")
   }
   function limitTooltip() {
+    if (multi) return accounts.map(function(a) { return root.accountTooltip(a) }).join("\n") + "\n"
     if (!lim) return ""
     var t = "5-hour " + Math.floor(Number(lim.fiveHour || 0) * 100) + "%"
       + (lim.fiveHourResetsAt ? ", resets in " + formatDuration(lim.fiveHourResetsAt * 1000 - nowMs) : "")
@@ -155,7 +187,10 @@ Panel {
   function refreshUsage(withCredit) {
     if (usageProc.running) return
     usageProc.command = withCredit
-      ? ["sh", "-c", "[ -x \"$1\" ] && \"$1\" >/dev/null 2>&1; exec \"$2\"", "sh", creditTool, usageHelper]
+      // home login, then each second login (~/.claude-<name>) claude-credit can track
+      ? ["sh", "-c", "[ -x \"$1\" ] && { \"$1\"; for d in \"$HOME\"/.claude-*/; do n=${d%/}; n=${n##*/.claude-};"
+         + " [ -f \"$d.credentials.json\" ] && \"$1\" --profile \"$n\"; done; } >/dev/null 2>&1; exec \"$2\"",
+         "sh", creditTool, usageHelper]
       : [usageHelper]
     usageProc.running = true
   }
@@ -290,7 +325,7 @@ Panel {
     text: "󰕰"
     labelText: vertical ? "" : root.barLabel()
     slotSize: Style.bar.iconSlot + (labelText !== "" ? barMetrics.advanceWidth + Style.space(8) : 0)
-    foreground: root.limitHit || root.creditLow ? Commons.Color.urgent : root.limitNear || root.creditNear ? root.warn
+    foreground: root.anyHit || root.creditLow ? Commons.Color.urgent : root.anyNear || root.creditNear ? root.warn
       : (root.bar ? root.bar.barForeground : Commons.Color.foreground)
     active: root.opened
     tooltipText: root.creditTooltip()
@@ -597,10 +632,77 @@ Panel {
               }
             }
 
-            // ---- Plan limits
+            // ---- Plan limits, one block per account (Home, Dal, ...) when there is more than one login
+            Repeater {
+              model: root.multi ? root.accounts : []
+              delegate: ColumnLayout {
+                id: acc
+                required property var modelData
+                readonly property bool has: root.accHasData(modelData)
+                Layout.fillWidth: true
+                spacing: Style.spacing.sm
+                PanelSectionHeader {
+                  text: "PLAN LIMITS · " + acc.modelData.label.toUpperCase()
+                    + (acc.modelData.id === "home" && usageTab.plan && usageTab.plan.tier ? " · " + usageTab.plan.tier.toUpperCase() : "")
+                  foreground: Commons.Color.popups.text
+                }
+                Label {
+                  Layout.fillWidth: true
+                  visible: !!acc.modelData.email
+                  text: acc.modelData.email || ""
+                  color: root.dim
+                  font.pixelSize: Style.font.bodySmall
+                }
+                Label {
+                  Layout.fillWidth: true
+                  visible: !!acc.modelData.status
+                  wrapMode: Text.Wrap; elide: Text.ElideNone
+                  text: acc.modelData.status || ""
+                  color: acc.modelData.signedIn ? Commons.Color.urgent : root.dim
+                  font.pixelSize: Style.font.bodySmall
+                }
+                Repeater {
+                  model: acc.has ? [["Session (5-hour)", acc.modelData.fiveHour, acc.modelData.fiveHourResetsAt],
+                                    ["Weekly (7-day)", acc.modelData.weekly, acc.modelData.weeklyResetsAt]] : []
+                  delegate: ColumnLayout {
+                    required property var modelData
+                    readonly property real pct: Number(modelData[1] || 0)
+                    Layout.fillWidth: true
+                    spacing: Style.spacing.xxs
+                    RowLayout {
+                      Layout.fillWidth: true
+                      Label { Layout.fillWidth: true; text: modelData[0] }
+                      Label {
+                        text: Math.round(pct * 100) + "%"
+                        font.bold: true
+                        color: pct >= 1 ? Commons.Color.urgent : pct >= 0.8 ? root.warn : Commons.Color.popups.text
+                      }
+                    }
+                    Bar { Layout.fillWidth: true; value: pct; alarm: pct >= 1 }
+                    Label {
+                      Layout.fillWidth: true
+                      wrapMode: Text.Wrap; elide: Text.ElideNone
+                      visible: modelData[2] > 0
+                      text: "Resets in " + root.formatDuration(modelData[2] * 1000 - root.nowMs) + " (" + root.clock(modelData[2]) + ")"
+                        + (pct >= 1 ? (acc.modelData.usingCredits ? ": using credits until then (" + root.money(acc.modelData.extraSpent) + " this month)" : ": limit reached") : "")
+                      color: root.dim; font.pixelSize: Style.font.bodySmall
+                    }
+                  }
+                }
+                Label {
+                  Layout.fillWidth: true
+                  visible: acc.has
+                  text: "Checked " + root.ago(acc.modelData.fetchedAt)
+                    + (acc.modelData.extraEnabled ? " · extra usage " + root.money(acc.modelData.extraSpent) + " this month" : " · extra usage off")
+                  color: root.dim; font.pixelSize: Style.font.caption
+                }
+              }
+            }
+
+            // ---- Plan limits (one login)
             ColumnLayout {
               Layout.fillWidth: true
-              visible: !!usageTab.plan && usageTab.plan.limits.length > 0
+              visible: !root.multi && !!usageTab.plan && usageTab.plan.limits.length > 0
               spacing: Style.spacing.sm
               PanelSectionHeader { text: "PLAN LIMITS" + (usageTab.plan && usageTab.plan.tier ? " · " + usageTab.plan.tier.toUpperCase() : ""); foreground: Commons.Color.popups.text }
               Repeater {
@@ -636,7 +738,7 @@ Panel {
               Layout.fillWidth: true
               visible: !!usageTab.tok
               spacing: Style.spacing.sm
-              PanelSectionHeader { text: "TOKENS"; foreground: Commons.Color.popups.text }
+              PanelSectionHeader { text: root.multi ? "TOKENS · HOME" : "TOKENS"; foreground: Commons.Color.popups.text }
               RowLayout {
                 Layout.fillWidth: true
                 Label { Layout.fillWidth: true; text: usageTab.tok ? "Today " + root.formatTokens(usageTab.tok.today) : "" ; font.bold: true }

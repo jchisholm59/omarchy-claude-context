@@ -19,6 +19,11 @@ An [Omarchy](https://omarchy.org/) bar widget with two tabs:
 - **Spend**: today, the last 24 h and 7 days, and an hourly chart of the last 24 h.
 - **Monthly credit spend limit**: spent of the cap and when it resets.
 - **Plan limits**: the 5-hour session and weekly meters with reset countdowns.
+- **Two accounts** (v1.3): with a second Claude Code login in its own config folder (`~/.claude-<name>`, e.g. a
+  `claude-dal` launcher with `CLAUDE_CONFIG_DIR=~/.claude-dal`), the tab shows a Plan limits block per account (name,
+  signed-in e-mail, 5-hour and weekly meters, last check) and the bar shows both: `H 9% · D 42% · $6.59`
+  (`wk 85%` when the weekly limit is the nearer one, `⚠ 2h 10m` when one is hit, `–` before it has numbers).
+  The numbers come from `claude-credit --profile <name>`; tokens stay the home account's.
 - **Tokens**: today's total, prompts, sessions and models, and the last 7 days.
 
 It reads local files only (`bin/claude-usage`), every minute and when the panel opens:
