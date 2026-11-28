@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "jim.claude-context",
   "name": "Claude Context",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "author": "jim",
   "license": "MIT",
   "description": "Claude usage on the bar: credit left with a red auto-reload zone, spend pace, monthly cap, plan limits (side by side for a second Claude Code login such as ~/.claude-dal) and tokens; plus Claude Code's /context in a bar panel: the context-window grid, a per-category legend with tokens and share, and a picker for recent sessions.",

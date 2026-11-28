@@ -190,8 +190,9 @@ def accounts(home_limit, now):
                         email=_email(d / ".claude.json"), signedIn=signed, status=status))
     # Name each account after its e-mail's domain (gmail.com -> "Gmail" / G, dal.ca -> "Dal" / D), so the
     # bar says which account each number is; keep the folder names if two would share a letter.
-    named = [(a["email"].split("@")[1].split(".")[0].capitalize() if "@" in a["email"] else "") for a in out]
-    if all(named) and len({n[:1] for n in named}) == len(named):
+    named = [(a["email"].split("@")[1].split(".")[0].capitalize() if "@" in a["email"]
+              else a["label"]) for a in out]   # not signed in yet: Home or the folder name
+    if len({x[:1] for x in named}) == len(named):
         for a, n in zip(out, named):
             a["label"], a["short"] = n, n[:1].upper()
     return out
