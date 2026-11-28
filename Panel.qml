@@ -52,6 +52,17 @@ Panel {
   readonly property bool creditLow: !!credit && credit.estimated && Number(credit.remaining) < reloadBelow
   readonly property bool creditNear: !!credit && credit.estimated && !creditLow && Number(credit.remaining) < reloadBelow + 3
   readonly property color warn: "#E5A936"
+  // Plan limits (bin/claude-usage "limit": fractions, 1 = hit): amber from 80 %, red at 100 %
+  readonly property var lim: usage && usage.limit ? usage.limit : null
+  readonly property real limPeak: lim ? Math.max(Number(lim.fiveHour || 0), Number(lim.weekly || 0)) : 0
+  readonly property bool limitHit: !!lim && lim.hit
+  readonly property bool limitNear: !!lim && !limitHit && limPeak >= 0.8
+  function limitResetAt() {
+    if (!lim) return 0
+    var f = Number(lim.fiveHour || 0) >= 1 ? lim.fiveHourResetsAt : 0
+    var w = Number(lim.weekly || 0) >= 1 ? lim.weeklyResetsAt : 0
+    return Math.max(f || 0, w || 0)     // credits are in use until the later of the two resets
+  }
 
   property var ctx: null          // last claude-context result
   property var sessions: []
@@ -111,12 +122,28 @@ Panel {
     return formatDuration(h * 3600000)
   }
   function barLabel() {
-    if (!credit) return ""
-    return (creditLow ? "⚠ " : "") + "$" + Number(credit.remaining || 0).toFixed(2)
+    if (limitHit) {
+      var r = limitResetAt()
+      if (lim.usingCredits) return "⚠ using credits " + money(lim.extraSpent)
+      return "⚠ limit" + (r ? " · " + formatDuration(r * 1000 - nowMs) : "")
+    }
+    var parts = []
+    if (limitNear) parts.push((Number(lim.fiveHour || 0) >= Number(lim.weekly || 0) ? "5h " : "wk ") + Math.floor(limPeak * 100) + "%")
+    if (credit) parts.push((creditLow ? "⚠ " : "") + "$" + Number(credit.remaining || 0).toFixed(2))
+    return parts.join(" · ")
+  }
+  function limitTooltip() {
+    if (!lim) return ""
+    var t = "5-hour " + Math.floor(Number(lim.fiveHour || 0) * 100) + "%"
+      + (lim.fiveHourResetsAt ? ", resets in " + formatDuration(lim.fiveHourResetsAt * 1000 - nowMs) : "")
+      + " · weekly " + Math.floor(Number(lim.weekly || 0) * 100) + "%"
+    if (limitHit) t = (lim.usingCredits ? "LIMIT REACHED: using credits" : lim.extraEnabled ? "LIMIT REACHED: monthly spend limit hit too" : "LIMIT REACHED: extra usage is off") + "\n" + t
+    if (lim.extraEnabled) t += "\nExtra usage this month " + money(lim.extraSpent) + (lim.extraCap ? " of " + money(lim.extraCap) : "")
+    return t + "\n"
   }
   function creditTooltip() {
-    if (!credit) return "Claude usage and context"
-    var t = "Claude credit " + money(credit.remaining) + (credit.estimated ? " (estimated)" : "")
+    if (!credit) return limitTooltip() + "Click: usage · right-click: context"
+    var t = limitTooltip() + "Claude credit " + money(credit.remaining) + (credit.estimated ? " (estimated)" : "")
     var sp = usage.spend || {}
     if (credit.estimated) {
       if (creditLow) t += "\nBelow " + money(reloadBelow) + ": auto-reload due or charged"
@@ -263,7 +290,7 @@ Panel {
     text: "󰕰"
     labelText: vertical ? "" : root.barLabel()
     slotSize: Style.bar.iconSlot + (labelText !== "" ? barMetrics.advanceWidth + Style.space(8) : 0)
-    foreground: root.creditLow ? Commons.Color.urgent : root.creditNear ? root.warn
+    foreground: root.limitHit || root.creditLow ? Commons.Color.urgent : root.limitNear || root.creditNear ? root.warn
       : (root.bar ? root.bar.barForeground : Commons.Color.foreground)
     active: root.opened
     tooltipText: root.creditTooltip()
@@ -588,16 +615,16 @@ Panel {
                     Label {
                       text: Math.round(modelData.percent * 100) + "%"
                       font.bold: true
-                      color: modelData.percent >= 0.9 ? Commons.Color.urgent : Commons.Color.popups.text
+                      color: modelData.percent >= 1 ? Commons.Color.urgent : modelData.percent >= 0.8 ? root.warn : Commons.Color.popups.text
                     }
                   }
-                  Bar { Layout.fillWidth: true; value: modelData.percent; alarm: modelData.percent >= 0.9 }
+                  Bar { Layout.fillWidth: true; value: modelData.percent; alarm: modelData.percent >= 1 }
                   Label {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap; elide: Text.ElideNone
                     visible: modelData.resetsAt > 0
                     text: "Resets in " + root.formatDuration(modelData.resetsAt * 1000 - root.nowMs) + " (" + root.clock(modelData.resetsAt) + ")"
-                      + (modelData.percent >= 1 ? ": until then Claude Code draws on credit" : "")
+                      + (modelData.percent >= 1 ? (root.lim && root.lim.usingCredits ? ": using credits until then (" + root.money(root.lim.extraSpent) + " this month)" : ": limit reached") : "")
                     color: root.dim; font.pixelSize: Style.font.bodySmall
                   }
                 }

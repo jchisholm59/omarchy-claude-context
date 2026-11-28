@@ -6,6 +6,7 @@ Reads only local files, makes no network requests:
   ~/.local/state/omarchy/agents/usage/claude-credit.json  claude-credit: prepaid balance (estimated) / cap
   ~/.local/state/claude-credit/ledger.json                claude-credit: where the estimate started, auto-reload
   ~/.local/state/claude-credit/history.jsonl              claude-credit: one sample per check, for spend rate
+  ~/.local/state/claude-credit/plan.json                  claude-credit: 5-hour / weekly %, extra usage spent
 
 Any of them may be missing; the tab shows what there is. The claude-credit files come from an
 optional companion script that estimates the prepaid credit balance (see README).
@@ -79,6 +80,8 @@ def main():
     out["plan"] = {"tier": claude.get("tierLabel") or "", "limits": lims,
                    "updatedAt": _ts(claude.get("updatedAt")), "status": claude.get("usageStatusText") or ""}
 
+    out["limit"] = limit_state(claude, load(CC / "plan.json") or {}, now)
+
     # Tokens (Omarchy's collector)
     out["tokens"] = {"today": claude.get("todayTotalTokens") or 0,
                      "todayPrompts": claude.get("todayPrompts") or 0,
@@ -128,6 +131,37 @@ def main():
     sp["hours"] = hours
     out["spend"] = sp
     print(json.dumps(out))
+
+
+def limit_state(claude, plan, now):
+    """5-hour / weekly use as fractions (1.0 = limit hit) for the bar warning, from whichever
+    source is newer: claude-credit's plan.json (every 2 min while Claude is in use) or Omarchy's
+    collector. Plus extra usage: on/off and dollars spent this month."""
+    col = {"fetchedAt": (claude.get("limitsFetchedAt") or 0) / 1000}
+    for l in claude.get("limits") or []:
+        lab = (l.get("label") or "").lower()
+        k = "fiveHour" if "5-hour" in lab or "session" in lab else "weekly" if "week" in lab else None
+        if k and isinstance(l.get("percent"), (int, float)):
+            col[k], col[k + "ResetsAt"] = float(l["percent"]), _ts(l.get("resetsAt"))
+    pl = {"fetchedAt": plan.get("fetchedAt") or 0}
+    for k in ("fiveHour", "weekly"):
+        if isinstance(plan.get(k), (int, float)):
+            pl[k], pl[k + "ResetsAt"] = plan[k] / 100, _ts(plan.get(k + "ResetsAt"))
+    a, b = (pl, col) if pl["fetchedAt"] >= col["fetchedAt"] else (col, pl)
+    out = {k: a.get(k, b.get(k)) for k in ("fiveHour", "fiveHourResetsAt", "weekly", "weeklyResetsAt")}
+    # A window that has reset since it was read is no longer full.
+    for k in ("fiveHour", "weekly"):
+        if out.get(k + "ResetsAt") and out[k + "ResetsAt"] < now:
+            out[k] = 0.0
+    out["fetchedAt"] = a["fetchedAt"]
+    out["extraEnabled"] = bool(plan.get("extraEnabled"))
+    out["extraSpent"] = plan.get("extraSpent")
+    out["extraCap"] = plan.get("extraCap")
+    out["spendLimitReached"] = bool(plan.get("spendLimitReached"))
+    hit = max(out.get("fiveHour") or 0, out.get("weekly") or 0) >= 1
+    out["hit"] = hit
+    out["usingCredits"] = hit and out["extraEnabled"] and not out["spendLimitReached"]
+    return out
 
 
 def load_last(p):

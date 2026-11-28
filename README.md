@@ -9,6 +9,11 @@ An [Omarchy](https://omarchy.org/) bar widget with two tabs:
 
 - **Bar label**: the credit left, e.g. `$10.73`; amber within $3 of the auto-reload line, red with a ⚠ below it.
   Hover for the pace and when the next auto-reload is due. Click opens Usage, right-click opens Context.
+- **Limit warning** (v1.2): from **80 %** of the 5-hour (or weekly) limit the label turns **amber** with the %,
+  e.g. `5h 85% · $6.59`; at **100 %** it turns **red**: `⚠ using credits $115.67` (extra usage spent this
+  month) when extra usage is on, else `⚠ limit · 2h 10m` (time to the reset). The tooltip gives both %s, the
+  5-hour reset and the extra-usage spend. `claude-credit` also sends one critical desktop popup the moment a
+  limit hits 100 % ("Claude 5-hour limit reached: using credits"), re-armed once it drops back.
 - **Prepaid credit**: the balance, a meter with the **red zone below the auto-reload line** ($5) and a tick on it,
   how much is left before the reload, the spend pace ($/h over the last 24 h) and when the reload will hit at that pace.
 - **Spend**: today, the last 24 h and 7 days, and an hourly chart of the last 24 h.
@@ -18,7 +23,9 @@ An [Omarchy](https://omarchy.org/) bar widget with two tabs:
 
 It reads local files only (`bin/claude-usage`), every minute and when the panel opens:
 
-- Plan limits and tokens come from Omarchy's own Agents collector (`~/.local/state/omarchy/agents/usage/claude.json`).
+- Plan limits and tokens come from Omarchy's own Agents collector (`~/.local/state/omarchy/agents/usage/claude.json`);
+  the bar warning uses `claude-credit`'s `~/.local/state/claude-credit/plan.json` instead when it is newer
+  (5-hour %, weekly %, extra usage on/off and spent this month, every 2 min while Claude Code is in use).
 - The credit numbers come from a companion `claude-credit` script on a 10-minute timer, which asks Anthropic's
   OAuth usage endpoint with Claude Code's own login. That endpoint has the monthly cap and what's been spent, but
   not the prepaid balance, so `claude-credit --set <balance>` (the "Available for any task" figure on claude.ai's
