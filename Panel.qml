@@ -74,12 +74,14 @@ Panel {
   function accHasData(a) { return !!a && a.signedIn && Number(a.fetchedAt || 0) > 0 }
   readonly property bool anyHit: limitHit || accounts.some(function(a) { return root.accHasData(a) && a.hit })
   readonly property bool anyNear: !anyHit && (limitNear || accounts.some(function(a) { return root.accHasData(a) && root.accPeak(a) >= 0.8 }))
-  // "H 6%", "D wk 85%", "D ⚠ 2h 10m" (limit hit: time to reset), "H ⚠ $3.20" (using credits), "D –" (no numbers)
+  // "H 6%", "D wk 85%" (or wk whenever no 5-hour window is running), "D ⚠ 2h 10m" (limit hit: time to reset), "H ⚠ $3.20" (using credits), "D –" (no numbers)
   function accountTag(a) {
     if (!accHasData(a)) return a.short + " –"
     if (a.hit) return a.short + " ⚠ " + (a.usingCredits ? money(a.extraSpent) : formatDuration(limitResetAt(a) * 1000 - nowMs))
     var f = Number(a.fiveHour || 0), w = Number(a.weekly || 0)
-    return a.short + " " + (w >= 0.8 && w > f ? "wk " + Math.floor(w * 100) : Math.floor(f * 100)) + "%"
+    // no 5-hour window running (Anthropic: 0 % and no reset time): the weekly figure is the one that's moving
+    var wk = (w >= 0.8 && w > f) || (!a.fiveHourResetsAt && f === 0)
+    return a.short + " " + (wk ? "wk " + Math.floor(w * 100) : Math.floor(f * 100)) + "%"
   }
   function accountTooltip(a) {
     var who = a.label + (a.email ? " (" + a.email + ")" : "")
@@ -150,7 +152,8 @@ Panel {
     return formatDuration(h * 3600000)
   }
   function barLabel() {
-    if (multi) {
+    // one tag per login ("D 3%"), also with just one, so the bar always shows the current numbers
+    if (accounts.length) {
       var tags = accounts.map(function(a) { return root.accountTag(a) })
       if (credit) tags.push((creditLow ? "⚠ " : "") + "$" + Number(credit.remaining || 0).toFixed(2))
       return tags.join(" · ")

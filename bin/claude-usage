@@ -94,6 +94,10 @@ def main():
 
     # Credit (claude-credit)
     b = credit.get("balance") or None
+    # Extra usage switched off for this login (claude-credit then stops updating the file): the balance
+    # left in it is days old, or another account's (the M1's ~/.claude is Dal, which has none), so leave it out.
+    if "Extra usage is off" in (credit.get("usageStatusText") or ""):
+        b = None
     if b:
         est = credit.get("tierLabel", "").startswith("Prepaid")
         c = {"estimated": est, "remaining": b.get("remaining"), "currency": b.get("currency") or "USD",
@@ -174,9 +178,14 @@ def accounts(home_limit, now):
     from Claude Code's own .claude.json, to show which login each one is; never a token."""
     out = [dict(home_limit, id="home", label="Home", short="H", email=_email(Path.home() / ".claude.json"),
                 signedIn=(Path.home() / ".claude/.credentials.json").exists(), status="")]
+    home_dom = out[0]["email"].split("@")[1].split(".")[0].lower() if "@" in out[0]["email"] else ""
     for d in sorted(Path.home().glob(".claude-*")):
         name = d.name[len(".claude-"):]
         if not d.is_dir() or not name.isidentifier():
+            continue
+        # An empty profile for the account ~/.claude is already signed in to (the M1: ~/.claude is Dal and
+        # ~/.claude-dal never got a login) adds only a "D –" beside the real Dal numbers: leave it out.
+        if name.lower() == home_dom and not (d / ".credentials.json").exists():
             continue
         lim = limit_state({}, load(CC / name / "plan.json") or {}, now)
         rec = load(CC / name / "credit.json") or {}
